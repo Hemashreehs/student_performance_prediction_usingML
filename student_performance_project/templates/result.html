@@ -8,9 +8,6 @@
       <p>
         <strong>Prediction:</strong>
         {{ result.prediction }}
-        &middot;
-        <strong>Confidence:</strong>
-        {{ result.confidence }}
         {% if result.capability_score is defined %}
         &middot;
         <strong>Capability:</strong> {{ (result.capability_score * 100) | round(1) }}%
@@ -219,7 +216,7 @@
     });
   });
 </script>
-</script>
+ 
 
 <style>
   .fade-in {

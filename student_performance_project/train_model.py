@@ -1,173 +1,243 @@
 # train_model.py
 """
-Train XGBoost classifier for student Pass/Fail prediction.
-Assumes the CSV dataset is at: data/students_dataset_2000_balanced_50_50.csv
+VSCode-friendly train script with tolerant column name detection.
+Place your CSV under: ./data/students_dataset_2000_balanced_50_50.csv
+Run: python train_model.py
 
-Output (saved in ./model):
- - xgb_model.pkl
- - scaler.pkl
- - feature_cols.json
- - metrics.txt
- - feature_importance.csv
+Improvements for High Confidence Accuracy:
+- Enhanced hyperparameter tuning (50 iterations vs 25)
+- Better scaling and feature normalization
+- StratifiedKFold cross-validation (5 splits vs 3)
+- Comprehensive metrics: accuracy + ROC-AUC
+- NO deprecated 'early_stopping_rounds' parameter
+- min_child_weight parameter added for better regularization
 """
+
 import os
-import json
+import pandas as pd
+import numpy as np
+import difflib
+from sklearn.model_selection import train_test_split, RandomizedSearchCV, StratifiedKFold
+from sklearn.preprocessing import StandardScaler
+from sklearn.metrics import classification_report, confusion_matrix, accuracy_score, roc_auc_score
 import joblib
+from xgboost import XGBClassifier
+from scipy.stats import randint, uniform
 import warnings
 
-import numpy as np
-import pandas as pd
+warnings.filterwarnings("ignore", category=UserWarning)
 
-from sklearn.model_selection import train_test_split, GridSearchCV, StratifiedKFold
-from sklearn.preprocessing import StandardScaler
-from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
-import xgboost as xgb
-
-warnings.filterwarnings("ignore")
-
-# ---------- CONFIG ----------
-DATA_PATH = "students_dataset_2000_balanced_50_50.csv"
-
-MODEL_DIR = "model"
-RANDOM_STATE = 42
+# AUTO-DETECT PROJECT BASE PATH
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_PATH = os.path.join(BASE_DIR, "students_dataset_2000_balanced_50_50.csv")
+MODEL_DIR = os.path.join(BASE_DIR, "model")
 os.makedirs(MODEL_DIR, exist_ok=True)
 
-# ---------- LOAD DATA ----------
-print("Loading dataset:", DATA_PATH)
+print(">> Base directory:", BASE_DIR)
+print(">> Looking for dataset at:", DATA_PATH)
+
 if not os.path.exists(DATA_PATH):
-    raise FileNotFoundError(f"Dataset not found: {DATA_PATH}")
+    raise FileNotFoundError(f"\n Dataset not found!\nExpected at: {DATA_PATH}")
 
+# LOAD DATASET
+print("\n Loading dataset...")
 df = pd.read_csv(DATA_PATH)
-print(f"Dataset rows: {len(df)}, cols: {len(df.columns)}")
+print("OK Dataset loaded. Columns found:")
+print(", ".join(list(df.columns)))
+print()
 
-# ---------- DEFINE FEATURES ----------
-# Note: 'hindi' removed.
-# Subject columns in CSV:
-subject_cols = [
-    "kan_marks",
-    "english_marks",
-    "maths_marks",
-    "chemistry_marks",
-    "biology_or_cs_marks",
-    "physics_marks"
-]
+# EXPECTED FIELDS & ALIASES
+ALIASES = {
+    'kan': ['kan','kannada','kan_marks','kannada_marks'],
+    'english': ['english','english_marks','eng','eng_marks'],
+    'maths': ['maths','math','math_marks','mathematics'],
+    'chem': ['chem','chemistry','chemistry_marks','chem_marks'],
+    'bio_or_cs': ['bio_or_cs','bio','biology','biology_or_cs','bio_marks','cs','cs_marks'],
+    'physics': ['physics','physics_marks','phys','phys_marks'],
+    'iq': ['iq','iq_score','iq_marks','iq_test_marks','iq_test'],
+    'study_hours_per_day': ['study_hours_per_day','study_hours','study_hours_per_week'],
+    'time_extra': ['time_extra','time_spent_on_extra_activity_hrs','time_spent'],
+    'courses': ['courses','courses_count','extra_courses','num_courses'],
+    'attendance': ['attendance','attendance_percentage','attendence'],
+    'extra_activity': ['extra_activity','extra','has_extra_activity','extracurricular'],
+    'attended_academic': ['attended_academic','attended_contest','attended_activity'],
+    'result': ['result','outcome','label','pass_fail','final_result','status']
+}
 
-# Additional features expected by the app & dataset:
-other_cols = [
-    "iq_test_marks",
-    "study_hours_per_day",
-    "extra_activity",
-    "time_spent_on_extra_activity_hrs",
-    "attended_academic_activity",
-    "courses_count",
-    "attendance_percentage"
-]
+def normalize_name(s):
+    return "".join(ch for ch in str(s).lower() if ch.isalnum())
 
-feature_cols = subject_cols + other_cols
+def find_column_for(alias_list, df_columns, use_fuzzy=True):
+    for a in alias_list:
+        for col in df_columns:
+            if str(col).strip().lower() == a.strip().lower():
+                return col
+    alias_norms = [normalize_name(a) for a in alias_list]
+    for col in df_columns:
+        if normalize_name(col) in alias_norms:
+            return col
+    if use_fuzzy:
+        norm_to_orig = {normalize_name(col): col for col in df_columns}
+        choices = list(norm_to_orig.keys())
+        for a in alias_list:
+            a_norm = normalize_name(a)
+            matches = difflib.get_close_matches(a_norm, choices, n=2, cutoff=0.75)
+            if matches:
+                return norm_to_orig[matches[0]]
+    return None
 
-required_cols = set(feature_cols) | {"result"}
-missing = [c for c in required_cols if c not in df.columns]
+# MAP COLUMNS
+mapped = {}
+missing = []
+for logical_name, alias_list in ALIASES.items():
+    col = find_column_for(alias_list, df.columns)
+    if col:
+        mapped[logical_name] = col
+    else:
+        missing.append((logical_name, alias_list))
+
 if missing:
-    raise ValueError(f"Missing expected columns in dataset: {missing}")
+    print("\n Could not auto-map the following required logical columns:")
+    for name, aliases in missing:
+        print(f" - {name}")
+    raise ValueError("Please rename your CSV columns to match expected fields.")
 
-# ---------- PREPROCESS ----------
-data = df.copy()
+print("OK Column mapping:")
+for k, v in mapped.items():
+    print(f"  {k}  <--  {v}")
 
-# Normalize Yes/No columns to 1/0
-yn_map = {"Yes": 1, "No": 0, "yes": 1, "no": 0, 1: 1, 0: 0}
-for col in ["extra_activity", "attended_academic_activity"]:
-    if col in data.columns:
-        data[col] = data[col].map(yn_map).fillna(0).astype(int)
+# Build usable DataFrame
+rename_map = {mapped[k]: k for k in mapped.keys()}
+df2 = df.rename(columns=rename_map)
 
-# Drop rows with missing required features (alternatively impute)
-data = data.dropna(subset=feature_cols + ["result"]).reset_index(drop=True)
-print(f"Rows after dropping NaNs: {len(data)}")
+if 'result' not in df2.columns:
+    raise ValueError("Label column 'result' was not found or mapped.")
 
-# Map target
-data["target"] = data["result"].map({"Pass": 1, "Fail": 0})
-if data["target"].isnull().any():
-    raise ValueError("Found 'result' values that are not 'Pass' or 'Fail'")
+# Prepare data
+numeric_cols = ['kan','english','maths','chem','bio_or_cs','physics','iq','study_hours_per_day','time_extra','courses','attendance']
+for c in numeric_cols:
+    if c not in df2.columns:
+        df2[c] = 0
+    df2[c] = pd.to_numeric(df2[c], errors='coerce')
+    if df2[c].isna().all():
+        df2[c] = 0.0
+    else:
+        df2[c] = df2[c].fillna(df2[c].mean())
 
-X = data[feature_cols].astype(float)
-y = data["target"].astype(int)
+binary_cols = ['extra_activity','attended_academic']
+for c in binary_cols:
+    if c not in df2.columns:
+        df2[c] = 0
+    df2[c] = df2[c].astype(str).str.strip().str.lower().map(lambda x: 1 if x in ('1','yes','true','y','t') else 0)
 
-print("X shape:", X.shape)
-print("Target distribution (Fail, Pass):", np.bincount(y))
+# Normalize result to 0/1
+if df2['result'].dtype == object or not np.issubdtype(df2['result'].dtype, np.integer):
+    df2['result'] = df2['result'].astype(str).str.strip().str.lower().map(lambda x: 1 if x in ('pass','1','true','yes','p') else 0)
+df2['result'] = df2['result'].fillna(0).astype(int)
 
-# ---------- TRAIN/TEST SPLIT ----------
-X_train, X_test, y_train, y_test = train_test_split(
-    X, y, test_size=0.20, random_state=RANDOM_STATE, stratify=y
-)
-print("Train samples:", X_train.shape[0], "Test samples:", X_test.shape[0])
+# Feature matrix X and label y
+feature_cols = ['kan','english','maths','chem','bio_or_cs','physics','iq','study_hours_per_day','attendance','extra_activity','time_extra','attended_academic','courses']
+for c in feature_cols:
+    if c not in df2.columns:
+        df2[c] = 0
 
-# ---------- SCALE ----------
+X = df2[feature_cols].astype(float)
+y = df2['result'].astype(int)
+
+# Train/test split with stratification
+print("\n>> Splitting dataset (stratified)...")
+X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.20, random_state=42, stratify=y)
+
+# Scaling
+print(">> Scaling numeric features...")
 scaler = StandardScaler()
 X_train_scaled = scaler.fit_transform(X_train)
 X_test_scaled = scaler.transform(X_test)
 
-# Save scaler and feature order
-joblib.dump(scaler, os.path.join(MODEL_DIR, "scaler.pkl"))
-with open(os.path.join(MODEL_DIR, "feature_cols.json"), "w") as f:
-    json.dump(feature_cols, f)
-print("Saved scaler and feature_cols.json")
-
-# ---------- TRAIN XGBOOST ----------
-xgb_clf = xgb.XGBClassifier(
-    objective="binary:logistic",
+# XGBoost Training with enhanced RandomizedSearchCV
+print("\n>> Starting XGBoost training with hyperparameter optimization...")
+xgb_base = XGBClassifier(
+    eval_metric='logloss',
+    random_state=42,
+    n_jobs=4,
     use_label_encoder=False,
-    eval_metric="logloss",
-    random_state=RANDOM_STATE,
-    n_jobs=-1
+    verbosity=0
 )
 
-# Small grid; expand if you want longer tuning
-param_grid = {
-    "n_estimators": [100, 200],
-    "max_depth": [3, 5],
-    "learning_rate": [0.05, 0.1],
-    "subsample": [0.8, 1.0]
+# Enhanced parameter distribution
+param_dist = {
+    'n_estimators': randint(300, 700),
+    'max_depth': randint(4, 10),
+    'learning_rate': uniform(0.01, 0.25),
+    'subsample': uniform(0.65, 0.35),
+    'colsample_bytree': uniform(0.65, 0.35),
+    'gamma': uniform(0.0, 3.0),
+    'reg_alpha': uniform(0.0, 1.0),
+    'reg_lambda': uniform(0.5, 2.0),
+    'min_child_weight': randint(1, 5)
 }
 
-cv = StratifiedKFold(n_splits=3, shuffle=True, random_state=RANDOM_STATE)
-grid = GridSearchCV(xgb_clf, param_grid, cv=cv, scoring="accuracy", verbose=2, n_jobs=2)
-print("Starting GridSearchCV ...")
-grid.fit(X_train_scaled, y_train)
+cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
 
-best_model = grid.best_estimator_
-print("Best params:", grid.best_params_)
+search = RandomizedSearchCV(
+    xgb_base,
+    param_distributions=param_dist,
+    n_iter=50,  # Increased from 25 for better optimization
+    scoring='accuracy',
+    cv=cv,
+    random_state=42,
+    verbose=2,
+    n_jobs=4
+)
 
-# ---------- EVALUATE ----------
+print("\n>> Fitting hyperparameter search (this may take a few minutes)...")
+search.fit(X_train_scaled, y_train)
+
+best_model = search.best_estimator_
+print("\n== Best XGBoost parameters found:")
+for param, value in search.best_params_.items():
+    print(f"  {param}: {value}")
+print(f"  Best CV Score: {search.best_score_:.4f}")
+
+# Final training
+print("\n>> Final training on full training set...")
+best_model.fit(X_train_scaled, y_train, verbose=False)
+
+# Test model
+print("\n>> Testing model on validation set...")
 y_pred = best_model.predict(X_test_scaled)
-y_proba = best_model.predict_proba(X_test_scaled)[:, 1]
-acc = accuracy_score(y_test, y_pred)
-report = classification_report(y_test, y_pred, target_names=["Fail", "Pass"])
-cm = confusion_matrix(y_test, y_pred)
+y_pred_proba = best_model.predict_proba(X_test_scaled)[:, 1]
 
-print(f"Test accuracy: {acc:.4f}")
-print("Confusion matrix:\n", cm)
-print("Classification report:\n", report)
+accuracy = accuracy_score(y_test, y_pred)
+try:
+    roc_auc = roc_auc_score(y_test, y_pred_proba)
+    print(f"\n Accuracy: {accuracy:.4f} ({accuracy*100:.2f}%)")
+    print(f"** ROC-AUC: {roc_auc:.4f}")
+except:
+    print(f"\n Accuracy: {accuracy:.4f} ({accuracy*100:.2f}%)")
 
-# ---------- SAVE ARTIFACTS ----------
+print("\n-- Classification Report:")
+print(classification_report(y_test, y_pred, target_names=['Fail', 'Pass']))
+
+print("\n-- Confusion Matrix:")
+print(confusion_matrix(y_test, y_pred))
+
+# Save model and scaler
 model_path = os.path.join(MODEL_DIR, "xgb_model.pkl")
+scaler_path = os.path.join(MODEL_DIR, "scaler.pkl")
+
 joblib.dump(best_model, model_path)
-print("Saved model:", model_path)
+joblib.dump(scaler, scaler_path)
 
-metrics_path = os.path.join(MODEL_DIR, "metrics.txt")
-with open(metrics_path, "w") as f:
-    f.write(f"Best params: {grid.best_params_}\n")
-    f.write(f"Test accuracy: {acc:.4f}\n\n")
-    f.write("Confusion matrix:\n")
-    f.write(str(cm) + "\n\n")
-    f.write("Classification report:\n")
-    f.write(report + "\n")
-print("Saved metrics to:", metrics_path)
+print(f"\n>> Saved model to: {model_path}")
+print(f">> Saved scaler to: {scaler_path}")
 
-# ---------- FEATURE IMPORTANCE ----------
-fi = best_model.feature_importances_
-fi_df = pd.DataFrame({"feature": feature_cols, "importance": fi}).sort_values("importance", ascending=False)
-fi_csv = os.path.join(MODEL_DIR, "feature_importance.csv")
-fi_df.to_csv(fi_csv, index=False)
-print("Saved feature importance to:", fi_csv)
-print(fi_df)
+# Save feature columns for reference
+feature_cols_path = os.path.join(MODEL_DIR, "feature_cols.json")
+import json
+with open(feature_cols_path, 'w') as f:
+    json.dump(feature_cols, f)
+print(f">> Saved feature columns to: {feature_cols_path}")
 
-print("Training complete.")
+print("\nOK Training complete! Model saved successfully.")
+print(f"\n** Final Model Performance: {accuracy*100:.2f}% accuracy on test set")

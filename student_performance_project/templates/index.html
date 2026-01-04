@@ -16,6 +16,9 @@
   </header>
 
   <main class="container">
+    {% if error %}
+      <div class="alert alert-error" role="alert" style="margin-bottom:1rem; padding:0.75rem; border-radius:6px; background:#ffe6e6; color:#800;">{{ error }}</div>
+    {% endif %}
     <form id="predictForm" enctype="multipart/form-data" method="POST" action="/predict_form">
       <!-- IQ Section -->
       <div class="card">
@@ -26,14 +29,14 @@
           Take IQ Test
         </a>
 
-        <div class="field" style="margin-top: 1rem;">
+          <div class="field" style="margin-top: 1rem;">
           <label>IQ Test Marks</label>
-          <input type="number" name="iq" id="iqField" min="0" max="100" value="100">
+          <input type="number" name="iq" id="iqField" min="0" max="100" required aria-required="true">
         </div>
 
         <div class="field" style="margin-top: 1rem;">
           <label>Upload IQ Certificate</label>
-          <input type="file" name="iq_certificate" id="iqCertInput" accept=".pdf,.jpg,.jpeg,.png">
+          <input type="file" name="iq_certificate" id="iqCertInput" accept=".pdf,.jpg,.jpeg,.png" required aria-required="true">
           <div id="certPreview" style="margin-top: 10px; display: none;">
             <img id="certImage" src="" alt="Certificate Preview"
               style="max-width: 100%; border-radius: 8px; border: 1px solid #ddd; display: none;">
@@ -75,23 +78,22 @@
         <h2>2 — Student Performance Prediction</h2>
 
         <div class="grid">
-          <div class="field"><label>Kannada</label><input type="number" name="kan" value="60" min="0" max="100"
+            <div class="field"><label>Kannada</label><input type="number" name="kan" min="0" max="100"
               required></div>
-          <div class="field"><label>English</label><input type="number" name="english" value="60" min="0" max="100"
+            <div class="field"><label>English</label><input type="number" name="english" min="0" max="100"
               required></div>
-          <div class="field"><label>Maths</label><input type="number" name="maths" value="60" min="0" max="100"
+            <div class="field"><label>Maths</label><input type="number" name="maths" min="0" max="100"
               required></div>
-          <div class="field"><label>Chemistry</label><input type="number" name="chem" value="60" min="0" max="100"
+            <div class="field"><label>Chemistry</label><input type="number" name="chem" min="0" max="100"
               required></div>
-          <div class="field"><label>Biology / CS</label><input type="number" name="bio_or_cs" value="60" min="0"
+            <div class="field"><label>Biology / CS</label><input type="number" name="bio_or_cs" min="0"
               max="100" required></div>
-          <div class="field"><label>Physics</label><input type="number" name="physics" value="60" min="0" max="100"
+            <div class="field"><label>Physics</label><input type="number" name="physics" min="0" max="100"
               required></div>
 
-          <div class="field"><label>Study hours/day</label><input type="number" name="study_hours" value="12" min="0"
-              max="80" required></div>
+          <div class="field"><label>Study hours/day</label><input type="number" name="study_hours" min="0" max="24" step="0.5" required></div>
 
-          <div class="field"><label>Extra Activity?</label>
+          <div class="field"><label>Academic related Activity/course?</label>
             <select name="extra_activity" id="extraActivitySelect">
               <option value="no">No</option>
               <option value="yes">Yes</option>
@@ -99,23 +101,21 @@
           </div>
 
           <div class="field" id="timeExtraField" style="display:none;">
-            <label>Time on extra activity (hrs/week)</label>
-            <input type="number" name="time_extra" value="4" min="0" max="40">
+            <label>Time spent on activity (hrs/week)</label>
+            <input type="number" name="time_extra" min="0" max="40">
           </div>
 
-          <div class="field"><label>Academic related activity?</label>
+          <div class="field"><label>Extra activity?</label>
             <select name="attended_contest">
               <option value="no">No</option>
               <option value="yes">Yes</option>
             </select>
           </div>
 
-          <div class="field"><label>Number of extra courses</label>
-            <input type="number" name="courses" value="0" min="0" max="10">
-          </div>
+
 
           <div class="field"><label>Attendance %</label>
-            <input type="number" name="attendance" value="85" min="0" max="100" required>
+            <input type="number" name="attendance" min="0" max="100" required>
           </div>
         </div>
 
